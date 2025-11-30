@@ -1,0 +1,181 @@
+!/bin/bash
+#Dj
+
+#Check deamons 
+
+for d in NameNode DataNode ResourceManager NodeManager SecondaryNameNode; do
+  jps | grep -q "$d" || restart=true
+done
+
+if [ "$restart" = true ]; then
+  $HADOOP_HOME/sbin/stop-all.sh
+  $HADOOP_HOME/sbin/start-all.sh
+fi
+
+#Metadata
+
+CONFIG_FILE="./COVID19.txt"
+source "$CONFIG_FILE"
+for TABLE in "${TABLE_NAME[@]}"
+do
+
+TARGET_DIR="/user/hadoop/COVID19/$TABLE"
+JOB_NAME="import_$TABLE"
+JOB_ID=$(date +%Y%m%d%H%M%S)
+SCRIPT_ID="script_$JOB_ID"
+START_TIME=$(date '+%F %T')
+
+#Log script execution
+mysql -u root --password=password -e \
+"INSERT INTO script_log (script_id, run_time) VALUES ('$SCRIPT_ID', '$START_TIME');" COVID19
+
+Log job start
+mysql -u root --password=password -e \
+"INSERT INTO sqoop_audit (job_id, job_name, start_time, status) VALUES ('$JOB_ID', '$JOB_NAME', '$START_TIME', 'STARTED');" COVID19
+
+
+# Run Sqoop import
+sqoop import \
+--connect jdbc:mysql://localhost:3306/COVID19 \
+--username sqoop_user \
+ --password-file file://$HOME/.mysql_TDI.txt \
+--table "$TABLE" \
+--class-name "${TABLE}_record" \
+--delete-target-dir \
+--target-dir "$TARGET_DIR" \
+--split-by Updated_at \
+-m 4 
+
+
+STATUS=$?
+END_TIME=$(date '+%F %T')
+DURATION=$(($(date -d "$END_TIME" +%s) - $(date -d "$START_TIME" +%s)))
+LAST_VALUE=$(mysql -u root --password=password -e "SELECT MAX(Updated_at) FROM COVID19_Summary;" COVID19 | tail -n 1)
+
+if [ $STATUS -eq 0 ]; then
+  STATUS_TEXT="SUCCEEDED"
+else
+  STATUS_TEXT="FAILED"
+fi
+
+mysql -u root --password=password -e \
+"UPDATE sqoop_audit SET end_time='$END_TIME', duration=$DURATION, status='$STATUS_TEXT', last_value='$LAST_VALUE' WHERE job_id='$JOB_ID';" COVID19
+
+done
+
+
+
+# -----------------------------
+# MOVE HDFS → HIVE (manual file)
+# -----------------------------
+
+HDFS_DIR_1="/user/hadoop/COVID19/COVID19_Summary/"
+HDFS_DIR_2="/user/hadoop/COVID19/COVID19_TESTRESULT/"
+HDFS_DIR_3="/user/hadoop/COVID19/COVID19_VACCINE/"
+
+# Array of all directories
+HDFS_PATHS=("$HDFS_DIR_1" "$HDFS_DIR_2" "$HDFS_DIR_3")
+
+# HDFS file name
+FILENAME="part-m-00000"
+
+for HDFS_DIR in "${HDFS_PATHS[@]}"; do
+
+    # Build full path
+    HDFS_FILE="${HDFS_DIR}${FILENAME}"
+    HDFS_PATH="$HDFS_FILE"
+
+    echo "DEBUG: HDFS_DIR = $HDFS_DIR"
+    echo "DEBUG: HDFS_FILE = $HDFS_FILE"
+    echo "DEBUG: HDFS_PATH = $HDFS_PATH"
+
+    # Map HDFS directory to Hive table
+    if [[ "$HDFS_DIR" == "$HDFS_DIR_1" ]]; then
+        TABLE_NAME="covid19_summary"
+    elif [[ "$HDFS_DIR" == "$HDFS_DIR_2" ]]; then
+        TABLE_NAME="covid_testresult"
+    elif [[ "$HDFS_DIR" == "$HDFS_DIR_3" ]]; then
+        TABLE_NAME="covid19_vaccine"
+    else
+        echo "ERROR: No table mapping for directory: $HDFS_DIR"
+        exit 1
+    fi
+
+    echo "Loading file: $HDFS_FILE"
+    echo "Into Hive table: $TABLE_NAME"
+
+    echo "DEBUG Before LOAD: HDFS_DIR = $HDFS_DIR"
+    echo "DEBUG Before LOAD: HDFS_FILE = $HDFS_FILE"
+    echo "DEBUG BEFORE LOAD: TABLE_NAME = $TABLE_NAME"
+
+    hive -e "
+        SET hive.exec.dynamic.partition=true;
+        SET hive.exec.dynamic.partition.mode=nonstrict;
+        USE covid19;
+        LOAD DATA INPATH '${HDFS_PATH}' OVERWRITE INTO TABLE ${TABLE_NAME};
+    "
+
+done
+
+
+
+
+
+
+
+
+# -----------------------------
+# MOVE HDFS → HIVE (manual file)
+# -----------------------------
+
+
+
+#HDFS_DIR_1="/user/hadoop/COVID19/COVID19_Summary/"
+#HDFS_DIR_2="/user/hadoop/COVID19/COVID19_TESTRESULT/"
+#HDFS_DIR_3="/user/hadoop/COVID19/COVID19_VACCINE/"
+
+# Array of all directories
+#HDFS_PATHS=("$HDFS_DIR_1" "$HDFS_DIR_2" "$HDFS_DIR_3")
+
+# HDFS file name (same for all)
+#FILENAME="part-m-00000"
+
+#for HDFS_DIR in "${HDFS_PATHS[@]}"; do
+
+   
+    # Build full path
+ #   HDFS_FILE="${HDFS_DIR}${FILENAME}"
+ #   HDFS_PATH="$HDFS_FILE"
+
+  #  echo "DEBUG: HDFS_DIR = $HDFS_DIR"
+  #  echo "DEBUG: HDFS_FILE = $HDFS_FILE"
+  #  echo "DEBUG: HDFS_PATH = $HDFS_PATH
+
+# Map HDFS directory to Hive table
+#if [[ "$HDFS_DIR" == "$HDFS_DIR_1" ]]; then
+#    TABLE_NAME="covid_summary"
+
+#elif [[ "$HDFS_DIR" == "$HDFS_DIR_2" ]]; then
+#    TABLE_NAME="covid_testresult"
+
+#elif [[ "$HDFS_DIR" == "$HDFS_DIR_3" ]]; then
+#    TABLE_NAME="covid_vaccine"
+
+#else
+
+#echo "ERROR: No table mapping for directory: $HDFS_DIR"
+#        exit 1
+    
+#fi   
+
+#echo "Loading file: $HDFS_FILE"
+#echo "Into Hive table viraj: $TABLE_NAME"
+
+
+#echo "DEBUG Before LOAD: HDFS_DIR = $HDFS_DIR"
+#echo "DEBUG Before LOAD: HDFS_FILE = $HDFS_FILE"
+#echo "DEBUG BEFORE LOAD: TABLE_NAME = $TABLE_NAME_HIVE"
+
+#hive -e "SET hive.exec.dynamic.partition=true; SET hive.exec.dynamic.partition.mode=nonstrict; USE covid19; LOAD DATA INPATH '${HDFS_PATH}' OVERWRITE INTO TABLE ${TABLE_NAME_HIVE};"
+
+#done
